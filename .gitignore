@@ -1,0 +1,21 @@
+# data (re-created with: python data/prepare_data.py)
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# trained transformer weights are too big for GitHub -> shared Google Drive (link in README)
+models/*/
+models/*.pt
+checkpoints/
+hp_tmp/
+*.zip
+
+# python / jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+.DS_Store
