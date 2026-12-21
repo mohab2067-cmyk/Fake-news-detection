@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake News Detector - Live</title>
+<!--
+  Real-time client (bonus) - owner: Hamza
+  Sends the text to the FastAPI backend while the user types (debounced) and shows the result instantly.
+  Open it through the API: http://127.0.0.1:8000/live   (or open the file directly and set the API URL below)
+  "Stream mode" replays a stream of example headlines one after another to show live predictions on a text stream.
+-->
+<style>
+  :root { --real:#1f9d55; --fake:#d64545; --ink:#1d2433; --muted:#6b7280; --line:#e5e7eb; --bg:#f7f8fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:900px; margin:32px auto; padding:0 20px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:14px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  label { font-size:13px; color:var(--muted); }
+  input, select, textarea, button { font:inherit; }
+  input[type=text], select { padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  textarea { width:100%; min-height:170px; padding:12px; border:1px solid var(--line); border-radius:10px; resize:vertical; line-height:1.5; }
+  button { padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .verdict { display:flex; align-items:center; gap:16px; }
+  .badge { font-size:28px; font-weight:700; letter-spacing:1px; min-width:110px; }
+  .bar { flex:1; height:14px; background:#eef0f3; border-radius:7px; overflow:hidden; }
+  .bar > div { height:100%; width:0; transition:width .25s ease, background .25s; }
+  .meta { color:var(--muted); font-size:13px; margin-top:8px; }
+  .err { color:var(--fake); font-size:13px; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fake News Detector &mdash; live</h1>
+  <p class="sub">DSC 311 &middot; NLP track &middot; predictions update while you type</p>
+
+  <div class="card">
+    <div class="row">
+      <label>API URL <input type="text" id="api" size="28"></label>
+      <label>Model <select id="model"></select></label>
+      <span id="status" class="meta"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <textarea id="text" placeholder="Type or paste a news article (at least 5 words)..."></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="streamBtn">&#9654; Stream mode</button>
+      <button id="compareBtn">Compare all models</button>
+      <button id="clearBtn">Clear</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="verdict">
+      <div class="badge" id="label">&mdash;</div>
+      <div class="bar"><div id="fill"></div></div>
+      <div id="conf" style="min-width:70px;text-align:right">&nbsp;</div>
+    </div>
+    <div class="meta" id="meta">Waiting for text...</div>
+    <div class="err" id="err"></div>
+  </div>
+
+  <div class="card" id="compareCard" style="display:none">
+    <table><thead><tr><th>Model</th><th>Prediction</th><th>P(FAKE)</th><th>Latency</th></tr></thead>
+      <tbody id="compareBody"></tbody></table>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+$("api").value = location.protocol.startsWith("http") ? location.origin : "http://127.0.0.1:8000";
+const api = () => $("api").value.replace(/\/$/, "");
+
+const STREAM = [
+  "WATCH: Trump Supporter Goes Completely INSANE After Being Asked One Simple Question",
+  "Senate passes bill to fund the government through December, sending it to the president",
+  "BREAKING: Hillary's Secret Health Records LEAKED - Doctors Are SHOCKED By What They Found!",
+  "Germany's Merkel says talks on forming a coalition government will continue next week",
+  "Obama Just DESTROYED This Republican Senator With One Brutal Tweet And It's Glorious",
+  "U.S. Federal Reserve leaves interest rates unchanged, signals one more hike this year",
+];
+
+let timer = null, seq = 0, streaming = false;
+
+async function loadModels() {
+  try {
+    const r = await fetch(api() + "/models");
+    const models = await r.json();
+    $("model").innerHTML = models.map(m =>
+      `<option value="${m.key}" ${m.default ? "selected" : ""}>${m.key}${m.default ? " (best)" : ""}</option>`).join("");
+    $("status").textContent = `${models.length} model(s) loaded`;
+  } catch (e) {
+    $("status").textContent = "API not reachable - start it with: uvicorn api.app:app --port 8000";
+  }
+}
+
+function show(res) {
+  const fake = res.label === "FAKE";
+  const color = fake ? "var(--fake)" : "var(--real)";
+  $("label").textContent = res.label;
+  $("label").style.color = color;
+  $("fill").style.width = (res.probabilities.FAKE * 100).toFixed(1) + "%";
+  $("fill").style.background = color;
+  $("conf").textContent = (res.confidence * 100).toFixed(1) + "%";
+  $("meta").textContent = `P(FAKE) = ${res.probabilities.FAKE.toFixed(3)} · model: ${res.model} · server latency: ${res.latency_ms} ms`;
+}
+
+async function predict() {
+  const text = $("text").value.trim();
+  $("err").textContent = "";
+  if (text.split(/\s+/).length < 5) { $("meta").textContent = "Type at least 5 words..."; return; }
+  const my = ++seq;                                  // ignore late answers of older requests
+  try {
+    const r = await fetch(api() + "/predict", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text, model: $("model").value || null}),
+    });
+    const data = await r.json();
+    if (my !== seq) return;
+    if (!r.ok) { $("err").textContent = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail); return; }
+    show(data);
+  } catch (e) { $("err").textContent = "Request failed: " + e.message; }
+}
+
+$("text").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(predict, 350); });
+$("model").addEventListener("change", predict);
+$("api").addEventListener("change", loadModels);
+$("clearBtn").onclick = () => { $("text").value = ""; $("label").textContent = "—"; $("fill").style.width = 0; $("conf").textContent = ""; };
+
+$("compareBtn").onclick = async () => {
+  const text = $("text").value.trim();
+  if (text.split(/\s+/).length < 5) return;
+  const r = await fetch(api() + "/predict/compare", {method: "POST", headers: {"Content-Type": "application/json"},
+                         body: JSON.stringify({text})});
+  const rows = await r.json();
+  if (!r.ok) { $("err").textContent = JSON.stringify(rows.detail); return; }
+  $("compareCard").style.display = "block";
+  $("compareBody").innerHTML = rows.map(x => `<tr><td>${x.model}</td>
+    <td><span class="dot" style="background:${x.label === "FAKE" ? "var(--fake)" : "var(--real)"}"></span>${x.label}</td>
+    <td>${x.probabilities.FAKE.toFixed(3)}</td><td>${x.latency_ms} ms</td></tr>`).join("");
+};
+
+// Stream mode: types headlines one character at a time -> live predictions on a text stream
+$("streamBtn").onclick = async () => {
+  streaming = !streaming;
+  $("streamBtn").innerHTML = streaming ? "&#9632; Stop stream" : "&#9654; Stream mode";
+  for (let i = 0; streaming; i = (i + 1) % STREAM.length) {
+    $("text").value = "";
+    for (const ch of STREAM[i]) {
+      if (!streaming) return;
+      $("text").value += ch;
+      $("text").dispatchEvent(new Event("input"));
+      await new Promise(r => setTimeout(r, 35));
+    }
+    await new Promise(r => setTimeout(r, 1800));
+  }
+};
+
+loadModels();
+</script>
+</body>
+</html>
